@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const JSZip = require('jszip');
 
 const REPO = process.env.AIDOWN_REPO || 'siye4366/aidown';
@@ -31,24 +31,32 @@ function validAssetUrl(url) {
   }
 }
 
-async function checkForUpdates(currentVersion) {
-  let res;
+function checkViaPowerShell() {
+  const script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; $wc=New-Object System.Net.WebClient; $wc.Encoding=[System.Text.Encoding]::UTF8; $wc.DownloadString($env:AIDOWN_UPDATE_URL)";
   try {
-    res = await fetch(LATEST_JSON + '?t=' + Date.now(), {
-      headers: { 'User-Agent': 'aidown/' + currentVersion, Accept: 'application/json' },
-      signal: AbortSignal.timeout(20000)
-    });
-  } catch (err) {
-    return { ok: false, available: false, currentVersion, error: '无法连接 GitHub：' + err.message };
-  }
-  if (!res.ok) {
-    return { ok: false, available: false, currentVersion, error: '还没有发布更新（HTTP ' + res.status + '）' };
-  }
-  let info;
-  try {
-    info = await res.json();
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+      env: { ...process.env, AIDOWN_UPDATE_URL: LATEST_JSON + '?t=' + Date.now() },
+      encoding: 'utf8', windowsHide: true, timeout: 50000
+    }).trim();
+    return out ? JSON.parse(out) : null;
   } catch {
-    return { ok: false, available: false, currentVersion, error: '更新信息格式错误' };
+    return null;
+  }
+}
+
+async function checkForUpdates(currentVersion) {
+  let info = checkViaPowerShell();
+  if (!info) {
+    try {
+      const res = await fetch(LATEST_JSON + '?t=' + Date.now(), {
+        headers: { 'User-Agent': 'aidown/' + currentVersion, Accept: 'application/json' },
+        signal: AbortSignal.timeout(25000)
+      });
+      if (res.ok) info = await res.json();
+    } catch { /* handled below */ }
+  }
+  if (!info) {
+    return { ok: false, available: false, currentVersion, error: '暂时无法连接 GitHub，请稍后重试' };
   }
   const latestVersion = String(info.version || '').trim();
   if (!latestVersion) return { ok: false, available: false, currentVersion, error: '更新信息缺少版本号' };
@@ -65,19 +73,19 @@ async function checkForUpdates(currentVersion) {
   };
 }
 
-async function downloadTo(url, target, signal) {
+async function downloadTo(url, target) {
   if (!validAssetUrl(url)) throw new Error('更新地址不是受信任的 GitHub 下载地址');
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'aidown-updater', Accept: 'application/octet-stream' },
-    redirect: 'follow',
-    signal: signal || AbortSignal.timeout(15 * 60 * 1000)
-  });
-  if (!res.ok) throw new Error('下载更新失败（HTTP ' + res.status + '）');
-  const len = Number(res.headers.get('content-length') || 0);
-  if (len > 300 * 1024 * 1024) throw new Error('更新包过大');
-  const array = await res.arrayBuffer();
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, Buffer.from(array));
+  const script = "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri $env:AIDOWN_UPDATE_URL -OutFile $env:AIDOWN_UPDATE_OUT -UseBasicParsing -TimeoutSec 900";
+  try {
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+      env: { ...process.env, AIDOWN_UPDATE_URL: url, AIDOWN_UPDATE_OUT: target },
+      windowsHide: true, timeout: 900000
+    });
+  } catch (err) {
+    throw new Error('下载更新失败：' + (err.message || '网络错误'));
+  }
+  if (!fs.existsSync(target) || fs.statSync(target).size < 1024) throw new Error('更新包下载不完整');
   return target;
 }
 
@@ -96,10 +104,11 @@ async function extractPackage(zipPath, stageDir) {
   fs.mkdirSync(stageDir, { recursive: true });
   const zip = await JSZip.loadAsync(fs.readFileSync(zipPath));
   const root = path.resolve(stageDir);
-  for (const name of Object.keys(zip.files)) {
-    const entry = zip.files[name];
-    if (entry.dir) continue;
-    if (name.startsWith('data/') || name.includes('../') || name.includes('..\\')) continue;
+  for (const rawName of Object.keys(zip.files)) {
+    const entry = zip.files[rawName];
+    const name = String(rawName).replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!name || entry.dir || name.endsWith('/')) continue;
+    if (name.startsWith('data/') || name.split('/').includes('..')) continue;
     const target = path.resolve(stageDir, name);
     if (!target.startsWith(root + path.sep)) continue;
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -108,7 +117,7 @@ async function extractPackage(zipPath, stageDir) {
   if (!fs.existsSync(path.join(stageDir, 'aidown.exe'))) throw new Error('更新包中缺少 aidown.exe');
 }
 
-async function prepareUpdate({ dataRoot, appRoot, currentVersion }) {
+async function prepareUpdate({ dataRoot, appRoot, currentVersion, appPid }) {
   const info = await checkForUpdates(currentVersion);
   if (!info.ok) throw new Error(info.error || '检查更新失败');
   if (!info.available) throw new Error('已经是最新版本');
@@ -142,7 +151,7 @@ async function prepareUpdate({ dataRoot, appRoot, currentVersion }) {
   const exe = path.join(appRoot, 'aidown.exe');
   const child = spawn('powershell.exe', [
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
-    '-AppPid', String(process.ppid || process.pid),
+    '-AppPid', String(appPid || process.ppid || process.pid),
     '-Stage', stage,
     '-Install', appRoot,
     '-Exe', exe
@@ -151,4 +160,4 @@ async function prepareUpdate({ dataRoot, appRoot, currentVersion }) {
   return { ok: true, version: info.latestVersion };
 }
 
-module.exports = { REPO, LATEST_JSON, checkForUpdates, prepareUpdate, isNewer };
+module.exports = { REPO, LATEST_JSON, checkForUpdates, prepareUpdate, extractPackage, isNewer };
