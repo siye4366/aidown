@@ -1,0 +1,12 @@
+node_modules/
+release/
+data/
+dist/
+host/bin/
+host/obj/
+signing/
+*.pfx
+*.pvk
+*.password
+*.log
+.vite/

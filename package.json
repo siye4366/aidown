@@ -1,0 +1,42 @@
+{
+  "name": "aidown",
+  "version": "1.1.0",
+  "description": "AIdown - 轻盈的文档 AIGC 痕迹优化工作台",
+  "author": "AIdown",
+  "license": "MIT",
+  "type": "commonjs",
+  "scripts": {
+    "dev": "vite --port 5183",
+    "build:renderer": "vite build",
+    "serve": "node server/index.cjs",
+    "start": "npm run build:renderer && node server/index.cjs",
+    "package:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1"
+  },
+  "dependencies": {
+    "docx": "^9.5.1",
+    "express": "^4.21.2",
+    "html-to-text": "^9.0.5",
+    "jszip": "^3.10.1",
+    "mammoth": "^1.9.1",
+    "pdf-parse": "^1.1.1",
+    "word-extractor": "^1.0.4",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "vite": "^6.0.11"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/siye4366/aidown.git"
+  }
+}
