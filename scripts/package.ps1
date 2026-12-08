@@ -1,7 +1,10 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$version = (Get-Content (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
 $release = Join-Path $root 'release\aidown'
-$zip = Join-Path $root 'release\aidown-1.1.0-win-x64.zip'
+$zip = Join-Path $root ('release\aidown-' + $version + '-win-x64.zip')
+$updateZip = Join-Path $root ('release\aidown-' + $version + '-update.zip')
+$updateStage = Join-Path $root 'release\update-stage'
 Write-Host '==> build renderer'
 Push-Location $root
 npm run build:renderer | Out-Null
@@ -29,7 +32,16 @@ Write-Host '==> install production dependencies'
 Push-Location $release
 npm ci --omit=dev --ignore-scripts --no-audit --no-fund | Out-Null
 Pop-Location
-Write-Host '==> zip'
+Write-Host '==> update package'
+if (Test-Path $updateStage) { Remove-Item $updateStage -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $updateStage | Out-Null
+Get-ChildItem $release | Where-Object { $_.Name -notin @('node_modules','runtime','data') } | ForEach-Object {
+    Copy-Item $_.FullName -Destination $updateStage -Recurse -Force
+}
+Compress-Archive -Path (Join-Path $updateStage '*') -DestinationPath $updateZip -CompressionLevel Optimal
+Remove-Item $updateStage -Recurse -Force
+Write-Host '==> full zip'
 Compress-Archive -Path (Join-Path $release '*') -DestinationPath $zip -CompressionLevel Optimal
 Write-Host ('DONE ' + $release)
 Write-Host ('ZIP  ' + $zip)
+Write-Host ('UPD  ' + $updateZip)

@@ -288,7 +288,7 @@ export default function SettingsView({ settings, meta, onSave, onTest, onOpenPat
         <aside className="settings-side">
           <div className="panel update-card">
             <SectionLabel index="03">更新</SectionLabel>
-            <div className="update-current"><span>当前版本</span><strong>v{meta?.version || '1.1.0'}</strong></div>
+            <div className="update-current"><span>当前版本</span><strong>v{meta?.version || '1.1.1'}</strong></div>
             <button className="btn btn-ghost sm update-check" onClick={checkUpdate} disabled={checkingUpdate || updating}>
               {checkingUpdate ? <Spinner size={13} /> : <RefreshCw size={13} />} 检查更新
             </button>
@@ -320,7 +320,7 @@ export default function SettingsView({ settings, meta, onSave, onTest, onOpenPat
               <button className="text-btn" onClick={() => onOpenPath(meta?.settingsPath)}><FolderOpen size={13} /> 打开</button>
             </div>
             <div className="data-path" title={meta?.runsDir}>{meta?.runsDir}</div>
-            <div className="about-line">AIdown v{meta?.version || '1.1.0'}</div>
+            <div className="about-line">AIdown v{meta?.version || '1.1.1'}</div>
           </div>
           <div className="privacy-note"><ShieldCheck size={14} /> 密钥使用 Windows DPAPI 加密，文档仅发送到你配置的接口。</div>
         </aside>

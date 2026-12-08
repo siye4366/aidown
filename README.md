@@ -105,7 +105,7 @@ AIdown 启动 WebView2 时传入 --no-sandbox 与 --test-type。这是为了兼�
 
     npm run package:win
 
-会生成 release/aidown/ 和 release/aidown-1.1.0-win-x64.zip。
+会生成 release/aidown/ 和 release/aidown-1.1.1-win-x64.zip。
 
 ## 限制
 

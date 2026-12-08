@@ -8,7 +8,7 @@
     <ApplicationIcon>icon.ico</ApplicationIcon>
     <AssemblyName>aidown</AssemblyName>
     <RootNamespace>AIdown.Host</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Authors>AIdown</Authors>
     <Product>aidown</Product>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

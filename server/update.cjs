@@ -70,7 +70,7 @@ async function downloadTo(url, target, signal) {
   const res = await fetch(url, {
     headers: { 'User-Agent': 'aidown-updater', Accept: 'application/octet-stream' },
     redirect: 'follow',
-    signal: signal || AbortSignal.timeout(180000)
+    signal: signal || AbortSignal.timeout(15 * 60 * 1000)
   });
   if (!res.ok) throw new Error('下载更新失败（HTTP ' + res.status + '）');
   const len = Number(res.headers.get('content-length') || 0);
