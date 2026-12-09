@@ -6,11 +6,11 @@ import {
 
 export function Logo({ size = 34, className = '' }) {
   return (
-    <span className={'logo ' + className} style={{ width: size, height: size }}>
-      <svg viewBox="0 0 40 40" width={size * 0.66} height={size * 0.66} fill="none" aria-hidden="true">
-        <path d="M9.5 29.5 18.2 10h3.6L30.5 29.5" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M13.8 23.4h12.4" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
-        <path d="M20 28.8v6.6m0 0-3.1-3.1M20 35.4l3.1-3.1" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" opacity=".62" />
+    <span className={'logo logo-glyph ' + className} style={{ width: size, height: size }}>
+      <svg viewBox="0 0 40 40" width={size * 0.78} height={size * 0.78} fill="none" aria-hidden="true">
+        <path d="M9.5 29.5 18.2 10h3.6L30.5 29.5" stroke="#1d5d4e" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M13.8 23.4h12.4" stroke="#1d5d4e" strokeWidth="2.6" strokeLinecap="round" />
+        <path d="M20 28.8v6.6m0 0-3.1-3.1M20 35.4l3.1-3.1" stroke="#1d5d4e" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" opacity=".72" />
       </svg>
     </span>
   );

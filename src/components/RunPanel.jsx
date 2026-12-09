@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ScanSearch, Gauge, Repeat2, PenLine, ArrowRight, Square, Check, AlertTriangle,
   FolderOpen, Download, ChevronDown, Package, History, RotateCcw, Sparkles,
@@ -11,30 +12,78 @@ const FORMATS = ['docx', 'pdf', 'md', 'html', 'txt', 'rtf'];
 
 export function SaveMenu({ onSaveAs, label = '另存为' }) {
   const [open, setOpen] = useState(false);
-  const ref = useRef(null);
+  const [pos, setPos] = useState({ top: 0, right: 0 });
+  const wrapRef = useRef(null);
+  const btnRef = useRef(null);
+  const menuRef = useRef(null);
+
+  // 菜单用 fixed 定位挂到 body 上，避免被卡片的 overflow:hidden 裁掉，也不受层级影响
+  const place = useCallback(() => {
+    const btn = btnRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const menuH = 30 + FORMATS.length * 31;
+    const gap = 6;
+    const below = rect.bottom + gap;
+    const above = rect.top - menuH - gap;
+    const top = below + menuH > window.innerHeight - 8 && above > 8 ? above : below;
+    const right = Math.max(8, window.innerWidth - rect.right);
+    setPos({ top: Math.round(top), right: Math.round(right) });
+  }, []);
+
   useEffect(() => {
     if (!open) return undefined;
-    const close = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, [open]);
+    place();
+    const onPointerDown = (e) => {
+      if (wrapRef.current?.contains(e.target)) return;
+      if (menuRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    const onReflow = () => place();
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onReflow);
+    window.addEventListener('scroll', onReflow, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onReflow);
+      window.removeEventListener('scroll', onReflow, true);
+    };
+  }, [open, place]);
+
+  const menu = open ? createPortal(
+    <div
+      className="save-menu-list portal"
+      ref={menuRef}
+      role="menu"
+      style={{ top: pos.top, right: pos.right }}
+    >
+      <div className="save-menu-title">保存为</div>
+      {FORMATS.map((fmt) => (
+        <button key={fmt} role="menuitem" onClick={() => { setOpen(false); onSaveAs(fmt); }}>
+          <span className={'fmt-dot fmt-' + fmt} />
+          <span>{finalFormatLabel(fmt)}</span>
+          <small>.{fmt}</small>
+        </button>
+      ))}
+    </div>,
+    document.body
+  ) : null;
+
   return (
-    <div className="save-menu" ref={ref}>
-      <button className="btn btn-ghost" onClick={() => setOpen((v) => !v)}>
-        <Download size={15} /> {label} <ChevronDown size={13} />
+    <div className="save-menu" ref={wrapRef}>
+      <button
+        ref={btnRef}
+        className="btn btn-ghost sm"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+      >
+        <Download size={14} /> {label} <ChevronDown size={13} />
       </button>
-      {open ? (
-        <div className="save-menu-list">
-          <div className="save-menu-title">保存为</div>
-          {FORMATS.map((fmt) => (
-            <button key={fmt} onClick={() => { setOpen(false); onSaveAs(fmt); }}>
-              <span className={'fmt-dot fmt-' + fmt} />
-              <span>{finalFormatLabel(fmt)}</span>
-              <small>.{fmt}</small>
-            </button>
-          ))}
-        </div>
-      ) : null}
+      {menu}
     </div>
   );
 }
@@ -138,8 +187,8 @@ function FinalCard({ run, onOpenFinal, onReveal, onSaveAs, onSaveBundle, onGoHis
       <div className="final-head">
         <div className="final-badge">{passed ? <CircleCheck size={17} /> : <CircleAlert size={17} />}</div>
         <div>
-          <span className="final-eyebrow">{cancelled ? '已停止' : passed ? '目标达成' : '本次到达上限'}</span>
-          <h2>{cancelled ? '停下了，但最好的这一版已经留下。' : passed ? 'AI 的痕迹，已经降到目标线以下。' : '给出了目前最好的一版。'}</h2>
+          <span className="final-eyebrow">{cancelled ? '已停止' : passed ? '目标达成' : done.status === 'plateau' ? '到平台期了' : '本次到达上限'}</span>
+          <h2>{cancelled ? '停下了，但最好的这一版已经留下。' : passed ? 'AI 的痕迹，已经降到目标线以下。' : done.status === 'plateau' ? '这段文本已经接近模型估算的较低区间。' : '给出了目前最好的一版。'}</h2>
         </div>
         <div className="final-score">
           <span>{done.initialScore ?? '—'}</span>
@@ -163,7 +212,7 @@ function FinalCard({ run, onOpenFinal, onReveal, onSaveAs, onSaveBundle, onGoHis
       </div>
 
       <div className="final-footer">
-        <span className="final-note"><Package size={14} /> 过程资料已压缩为单独的 ZIP</span>
+        <span className="final-note"><Package size={14} /> {done.status === 'plateau' ? '连续 3 轮未刷新最佳分，已保留最佳版本；过程资料在单独 ZIP 中' : '过程资料已压缩为单独的 ZIP'}</span>
         <div className="final-links">
           {done.bundlePath ? <button onClick={onSaveBundle}><Download size={13} /> 过程包</button> : null}
           <button onClick={onGoHistory}><History size={13} /> 查看记录</button>
@@ -190,7 +239,7 @@ export default function RunPanel({
   const running = run.status === 'running' || run.status === 'starting';
   const rounds = run.rounds || [];
   const completed = rounds.filter((r) => r.score !== undefined && r.score !== null).length;
-  const progress = run.status === 'complete' ? 100 : Math.min(100, Math.round((completed / Math.max(1, run.maxRounds || 5)) * 100));
+  const progress = !running ? 100 : Math.min(100, Math.round((completed / Math.max(1, run.maxRounds || 5)) * 100));
   const phaseText = run.message || (run.status === 'starting' ? '准备文档…' : running ? '正在处理…' : '');
   const statusText = run.status === 'complete'
     ? (run.complete?.status === 'cancelled' ? '已停止' : run.complete?.passed ? '已达标' : '已结束')
@@ -208,7 +257,7 @@ export default function RunPanel({
           <p>{phaseText || '每一轮都从空白对话重新开始。'}</p>
         </div>
         <div className="run-kpis">
-          <div><strong>{completed}<small> / {run.maxRounds || 5}</small></strong><span>已完成轮次</span></div>
+          <div><strong>{completed}<small> / {run.maxRounds >= 999 ? '∞' : (run.maxRounds || 5)}</small></strong><span>已完成轮次</span></div>
           <div><strong>{run.startedAt ? formatDuration((run.endedAt || Date.now()) - run.startedAt) : '—'}</strong><span>用时</span></div>
           <div><strong>{run.threshold ?? threshold}</strong><span>目标线</span></div>
         </div>
@@ -241,6 +290,23 @@ export default function RunPanel({
             isCurrent={round.round === run.currentRound}
           />
         ))}
+        {run.end ? (
+          <RoundCard
+            round={{
+              round: 'end',
+              score: run.end.score,
+              passed: run.end.passed,
+              reasons: run.end.reasons || [],
+              repeated: run.end.repeated || [],
+              summary: run.end.summary,
+              actions: [],
+              status: run.end.passed ? 'passed' : 'max-rounds'
+            }}
+            threshold={run.threshold ?? threshold}
+            running={false}
+            phase="done"
+          />
+        ) : null}
         {running && !rounds.some((r) => r.round === (run.currentRound || 1)) ? (
           <RoundCard
             round={{ round: run.currentRound || 1 }}

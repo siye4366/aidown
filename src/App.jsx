@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Workbench from './components/Workbench.jsx';
 import HistoryView from './components/HistoryView.jsx';
 import SettingsView from './components/SettingsView.jsx';
+import ApiSettingsView from './components/ApiSettingsView.jsx';
 import { TitleBar, Sidebar } from './components/layout.jsx';
 import { ToastStack, ConfirmDialog, Logo, Spinner } from './components/ui.jsx';
 
@@ -101,12 +102,21 @@ function reduceRun(prev, ev) {
       })
     };
   }
+  if (ev.type === 'end:detected') {
+    return {
+      ...base,
+      phase: 'done',
+      message: ev.passed ? '终检通过，已经降到目标线以下。' : '终检完成，交付这一版。',
+      end: ev
+    };
+  }
   if (ev.type === 'run:complete') {
     const cancelled = ev.status === 'cancelled';
     return {
       ...base,
       status: cancelled ? 'cancelled' : 'complete',
       complete: ev,
+      end: ev.end || base.end,
       endedAt: Date.now(),
       threshold: ev.threshold,
       phase: 'done',
@@ -481,7 +491,7 @@ export default function App() {
               requirements={requirements}
               setRequirements={setRequirements}
               settings={settings}
-              onOpenSettings={() => setView('settings')}
+              onOpenSettings={() => setView('api')}
               onEnableDemo={enableDemo}
               run={currentRun}
               onStart={startRun}
@@ -516,12 +526,20 @@ export default function App() {
               confirm={setConfirmDialog}
             />
           ) : null}
+          {view === 'api' ? (
+            <ApiSettingsView
+              settings={settings}
+              meta={meta}
+              onSave={saveSettings}
+              onTest={testSettings}
+              onToast={toast}
+            />
+          ) : null}
           {view === 'settings' ? (
             <SettingsView
               settings={settings}
               meta={meta}
               onSave={saveSettings}
-              onTest={testSettings}
               onOpenPath={(p) => openPath(p)}
               onToast={toast}
             />

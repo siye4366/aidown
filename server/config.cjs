@@ -15,6 +15,7 @@ const DEFAULTS = {
   defaultThreshold: 65,
   defaultRounds: 5,
   extraHeaders: '',
+  rewritePrompt: '',
   keepHistory: true
 };
 
@@ -179,7 +180,7 @@ class ConfigStore {
   save(patch = {}) {
     const allowed = [
       'provider', 'apiBase', 'model', 'temperature', 'maxTokens', 'toolEnabled',
-      'demoMode', 'defaultThreshold', 'defaultRounds', 'extraHeaders', 'keepHistory'
+      'demoMode', 'defaultThreshold', 'defaultRounds', 'extraHeaders', 'rewritePrompt', 'keepHistory'
     ];
     for (const key of allowed) {
       if (patch[key] !== undefined) this.data[key] = patch[key];

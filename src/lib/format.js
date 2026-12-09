@@ -50,7 +50,7 @@ export function scoreTone(score, threshold) {
 export function statusLabel(status) {
   const map = {
     completed: '已达标', 'max-rounds': '已达最大轮次', running: '进行中', error: '出错',
-    cancelled: '已停止', starting: '准备中'
+    cancelled: '已停止', starting: '准备中', plateau: '已到平台期'
   };
   return map[status] || '未知';
 }

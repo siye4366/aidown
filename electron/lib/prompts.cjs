@@ -3,11 +3,12 @@ const { nowIso, clamp } = require('./util.cjs');
 function detectionSystem(timeText) {
   return [
     '你是 AIdown 的「文本痕迹评估器」。当前时间：' + timeText + '。',
-    '你只面对眼前这一份文本和一张可选的上一轮回声卡，不拥有任何更早的对话记忆。',
+    '你看不到任何上下文、上一轮结果或改写目标，只根据这一份文本本身的痕迹打分。',
     '你的任务是估算文本的 AIGC 痕迹强度（0-100，越高越像机器生成），并给出可执行、短小的理由。',
     '评估维度：句长与段长的变化、连接词和过渡是否模板化、排比与总分总结构是否过度整齐、抽象概括是否多于具体细节、语气是否符合真实作者、词汇是否空泛堆叠、段落节奏是否均一、是否存在明显的“首先/其次/最后/综上所述”骨架。',
+    '评分锚点：0-15 几乎无机器痕迹；16-30 低，只有少量整齐处；31-45 中低；46-60 中；61-80 高；81-100 极高。先按维度逐项检查，再给一个与理由一致的分数。',
+    '如果文本已有具体细节、句长变化、作者判断和自我限定，不要仅因体裁是学术论文就抬高分数；也不要把“改写过”本身当作证据。',
     '不要因为主题、体裁、立场或作者身份而加分；只依据文字本身的痕迹。评分要稳定、克制，不要为了配合改写而虚构高分。',
-    '如果给了上一轮回声卡，必须逐条与新理由比对：同一底层问题（措辞可不同）算重复，在 repeated_reasons 中列出，并在 focus 中把这些重复项排在最前。',
     '只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。'
   ].join('\n');
 }
@@ -15,17 +16,12 @@ function detectionSystem(timeText) {
 function detectionUser({ title, text, round, target, requirements, previousEcho, profile, chars }) {
   return JSON.stringify({
     task: 'estimate_aigc_trace',
-    round,
-    target_score: target,
     language: '跟随原文',
     document: {
       title,
       chars,
       text
     },
-    user_requirements: requirements || '',
-    previous_round_echo: previousEcho || null,
-    known_profile: profile || null,
     output_schema: {
       aigc_rate: '整数 0-100',
       confidence: '整数 0-100',
@@ -36,13 +32,6 @@ function detectionUser({ title, text, round, target, requirements, previousEcho,
           label: '短标签，4-14 字',
           evidence: '原文中的简短证据或现象，不超过 40 字',
           severity: '1-5 的整数'
-        }
-      ],
-      repeated_reasons: [
-        {
-          label: '与上一轮重复的短标签',
-          from_previous: '上一轮对应标签',
-          note: '为什么算重复，不超过 30 字'
         }
       ],
       focus: ['下一轮最该优先改的 1-3 个点，短句'],
@@ -59,7 +48,6 @@ function detectionUser({ title, text, round, target, requirements, previousEcho,
     },
     rules: [
       'reasons 给 2-5 条，按严重程度排序；不要面面俱到。',
-      'repeated_reasons 只列真实重复项；没有就给空数组。',
       'focus 必须是下一轮改写能执行的动作。',
       'document_profile 只提炼，不评价。',
       'aigc_rate 是 AI 估计值，不是第三方检测报告。'
@@ -69,34 +57,41 @@ function detectionUser({ title, text, round, target, requirements, previousEcho,
 
 function revisionSystem(timeText) {
   return [
-    '你是 AIdown 的「克制型文本编辑」。当前时间：' + timeText + '。',
-    '你只面对眼前这一份文本、原文画像和一张上一轮回声卡，不拥有任何更早的对话记忆。',
-    '你的工作不是另写一篇，而是把现有文章改得更像一位具体的人在写：保留题目、主旨、事实、论点、章节、语气立场和大致篇幅。',
-    '优先处理评估器指出的重复问题；重复问题要重点改，但不能为了降低痕迹而堆砌口语、错别字、无意义细节或伪造经历。',
-    '可以做：打散过度整齐的排比与总分总、替换模板化过渡、让句长有起伏、把抽象空话改成原文已有的具体信息、调整段落节奏、减少机械的“首先其次最后”、让连接靠语义而不是标签。',
-    '不可以做：新增原文没有的事实、数字、引文、案例、数据；改变核心观点；删除关键论证；写“作为 AI”“以下是改写”等元话语；使用 Markdown 代码块包裹正文。',
+    '你是 AIdown 的「文本编辑」。当前时间：' + timeText + '。',
+    '你会拿到上一轮的「回声卡」，它记录上一轮的关键问题和重复问题；它只用于改写，不要重新打分。',
+    '用户输入的「写作要求」和「降重提示词」是最高约束。只要满足它们，你可以改变题目、主旨、论点、结构、章节、段落顺序、语气、人称和篇幅，也可以删改、重组或整篇重写。',
+    '不要默认保留原文的内容框架。原文只作为素材和参考；用户要求写什么、写成什么样，就按用户的要求来。',
+    '改写必须肉眼可见：默认重写至少 35% 的句子，允许拆句、合句、调整句序和段落顺序；不要只替换连接词、同义词或几个形容词。',
+    '优先处理评估器指出的重复问题；重复问题要换结构、换叙述角度，不能只换说法。',
+    '可以做：重写标题、重排章节、合并或拆分段落、改变论述角度、增删内容、打散过度整齐的排比与总分总、替换模板化过渡、让句长有起伏、把抽象空话改成具体表达、调整节奏。',
+    '唯一的硬要求：必须输出完整、可读的正文；不要输出“作为 AI”“以下是改写”等元话语；不要用 Markdown 代码块包裹正文。',
     '只输出约定格式：先一行 ===AIDOWN_META===，再输出 JSON，再一行 ===AIDOWN_TEXT===，最后输出完整正文。JSON 必须合法。'
   ].join('\n');
 }
 
-function revisionUser({ title, text, round, target, score, reasons, repeated, focus, requirements, profile, previousEcho, chars, chunk, outline }) {
+function revisionUser({ title, text, round, target, score, reasons, repeated, focus, requirements, rewritePrompt, profile, previousEcho, currentEcho, chars, chunk, outline, deep = false }) {
   const scope = chunk && chunk.total > 1
     ? { index: chunk.index, total: chunk.total, instruction: '只改写下面这一段，不要补写其它段落，不要添加总标题或结尾总结' }
     : { index: 1, total: 1, instruction: '改写完整正文' };
   return JSON.stringify({
     task: 'humanize_document_preserving_meaning',
-    round,
-    target_score: target,
     current_score: score,
     rewrite_scope: scope,
-    global_outline: outline || [],
     document: { title, chars, text },
-    must_keep: profile || {},
+    previous_echo: previousEcho || null,
+    current_echo: currentEcho || null,
+    user_rewrite_prompt: rewritePrompt || '',
+    user_requirements: requirements || '',
+    rewrite_mode: deep ? 'full_rewrite' : 'strong_rewrite',
+    rewrite_target: {
+      changed_sentences: deep ? '不设上限，可按用户要求整篇重写' : '至少 35%',
+      similarity_hint: '不设硬性相似度下限；用户要求改变内容或结构时，以用户要求为准',
+      length_hint: '不设硬性篇幅限制；用户要求字数时按用户要求',
+      method: '按用户写作要求重写；用户没有要求时，优先打破模板痕迹'
+    },
     detector_reasons: reasons || [],
     repeated_reasons: repeated || [],
     priority_focus: focus || [],
-    previous_round_echo: previousEcho || null,
-    user_requirements: requirements || '',
     output_format: {
       meta_marker: '===AIDOWN_META===',
       meta_schema: {
@@ -110,13 +105,15 @@ function revisionUser({ title, text, round, target, score, reasons, repeated, fo
       text: '改写后的完整正文，不要摘要，不要省略，不要代码块'
     },
     hard_rules: [
-      '篇幅保持在原文的 85%-115%；原文很短时不要扩写成另一篇。',
-      '只输出给定范围内的正文；分段改写时不要重复输出其它段落。',
-      '保留一级/二级标题的数量和顺序；没有标题就不要硬加。',
-      '保留所有人名、机构、数字、日期、引文和术语。',
-      '用户要求在下方，必须遵守；若与事实冲突，以事实为先。',
+      '用户写作要求（user_requirements）和降重提示词（user_rewrite_prompt）是最高优先级；两者冲突时，以用户写作要求为准。',
+      '不强制保留原文的题目、主旨、论点、结构、章节、篇幅、事实或语气；可以按用户要求整篇重写。',
+      '只输出给定范围内的正文；分段改写时不要重复输出其它段落，也不要补写范围外内容。',
+      '必须输出完整、可读的正文，不能只给提纲、摘要、说明或修改建议。',
+      '不要输出“作为 AI”“以下是改写”等元话语，不要用 Markdown 代码块包裹正文。',
+      '降重提示词是写作偏好，不是检测指令；不要因为提示词里写了分数就改变正文。',
       '重复问题至少用两种不同手法处理，不要只换同义词。',
-      '不要输出任何解释性前言或后记。'
+      deep ? '本轮允许整篇重写：按用户要求重新组织标题、章节、段落和论述，不必保留原句骨架。' : '不要只改几个词：至少重写 35% 的句子，允许拆句、合句和调整句序。',
+      '上一轮回声卡只用于定位重复问题，不要复述、不要输出它。'
     ]
   });
 }
@@ -188,7 +185,6 @@ function normalizeDetection(raw, { round, scoreCap } = {}) {
   score = Math.round(clamp(score, 0, 100));
   if (scoreCap !== undefined) score = Math.min(score, scoreCap);
   return {
-    round,
     score,
     confidence: Math.round(clamp(Number(raw?.confidence ?? 60), 0, 100)),
     level: String(raw?.level || (score >= 70 ? '高' : score >= 45 ? '中' : '低')),

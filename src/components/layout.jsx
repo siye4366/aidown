@@ -13,7 +13,7 @@ export function TitleBar({ maximized, onMinimize, onMaximize, onClose, view, onH
       </button>
       <div className="titlebar-drag" onDoubleClick={onMaximize} />
       <div className="titlebar-meta">
-        {view === 'workbench' ? 'WORKBENCH' : view === 'history' ? 'ARCHIVE' : 'SETTINGS'}
+        {view === 'workbench' ? 'WORKBENCH' : view === 'history' ? 'ARCHIVE' : view === 'api' ? 'API' : 'SETTINGS'}
       </div>
       <div className="window-controls">
         <button onClick={onMinimize} aria-label="最小化"><Minus size={15} /></button>
@@ -53,7 +53,7 @@ export function Sidebar({ view, setView, settings, run, historyCount }) {
       </div>
 
       <div className="sidebar-bottom">
-        <button className="api-card" onClick={() => setView('settings')}>
+        <button className="api-card" onClick={() => setView('api')}>
           <span className={'api-dot ' + (settings?.demoMode ? 'demo' : settings?.hasKey || localApi ? 'ok' : 'warn')} />
           <span className="api-copy">
             <strong>{apiText}</strong>
@@ -61,7 +61,7 @@ export function Sidebar({ view, setView, settings, run, historyCount }) {
           </span>
           <ArrowUpRight size={14} className="api-arrow" />
         </button>
-        <div className="sidebar-foot"><span>v1.1</span></div>
+        <div className="sidebar-foot"><span>v1.2</span></div>
       </div>
     </aside>
   );

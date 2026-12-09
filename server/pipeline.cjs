@@ -16,6 +16,37 @@ const { currentTimeText } = require('../electron/lib/search.cjs');
 
 const MAX_DOC_CHARS = 60000;
 const CHUNK_CHARS = 7200;
+const TOPIC_GROUPS = [
+  ['结构', '骨架', '章节', '分节', '标题', '总分总', '框架', '推进'],
+  ['过渡', '连接', '套话', '模板', '首先', '其次', '最后', '收束', '总结', '总结化'],
+  ['抽象', '概括', '空泛', '概念', '细节', '案例', '数据', '具体'],
+  ['句长', '段落', '节奏', '长短', '排比', '均一', '匀整', '起伏'],
+  ['语气', '口吻', '格调', '书面', '口语', '腔'],
+  ['开头', '起笔', '收尾', '结论', '结尾', '摘要'],
+  ['编号', '列举', '序数', '一层', '另一层', '二是', '一是']
+];
+
+function foldLabel(value) {
+  return String(value || '')
+    .replace(/[\s，。；：、,.!?！？：；（）()\[\]【】"“”'']/g, '')
+    .replace(/略|偏|过于|有点|稍|较|非常|明显|过度|较为|比较/g, '');
+}
+
+function topicMask(label) {
+  const text = foldLabel(label);
+  return TOPIC_GROUPS.map((group, index) => group.some((word) => text.includes(word)) ? index : -1).filter((x) => x >= 0);
+}
+
+function isRepeatedReason(label, previous) {
+  const a = foldLabel(label);
+  const b = foldLabel(previous);
+  if (!a || !b) return false;
+  if (a === b || a.includes(b) || b.includes(a)) return true;
+  if (similarity(a, b) >= 0.42) return true;
+  const ta = topicMask(a);
+  const tb = topicMask(b);
+  return ta.some((x) => tb.includes(x)) && similarity(a, b) >= 0.22;
+}
 
 function abortError() {
   const err = new Error('已停止');
@@ -103,8 +134,9 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
   };
 
   const threshold = clamp(Number(options.threshold ?? config.defaultThreshold ?? 65), 10, 90);
-  const maxRounds = clamp(Number(options.maxRounds ?? config.defaultRounds ?? 5), 1, 10);
+  const maxRounds = clamp(Number(options.maxRounds ?? config.defaultRounds ?? 5), 1, 999);
   const requirements = String(options.requirements || '').slice(0, 8000).trim();
+  const rewritePrompt = String(config.rewritePrompt || '').slice(0, 4000).trim();
   const demo = Boolean(config.demoMode);
   let manifest = {
     id: runId,
@@ -138,6 +170,8 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
   let passed = false;
   let finalStatus = 'completed';
   let roundsRun = 0;
+  let noImprove = 0;
+  let plateau = false;
 
   try {
     checkAbort(signal);
@@ -222,7 +256,82 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
     const client = demo ? null : createClient(config);
     const timeText = currentTimeText();
     const totalChars = countChars(currentText);
+    // 统一的检测调用：普通轮次与最后的终检共用
+    async function detectWith(roundValue, currentText, previousEchoForThisRound, signalOverride) {
+      const sig = signalOverride || signal;
+      return await callWithRetry(async (attempt) => {
+          checkAbort(sig);
+          if (demo) {
+            await sleep(520);
+            return normalizeDetection(mockDetect({
+              text: currentText,
+              round: roundValue,
+              previousEcho: previousEchoForThisRound,
+              target: threshold
+            }), { round: roundValue });
+          }
+          const messages = [
+            { role: 'system', content: detectionSystem(timeText) },
+            {
+              role: 'user',
+              content: detectionUser({
+                title: doc.title,
+                text: currentText,
+                round: roundValue,
+                target: threshold,
+                requirements: manifest.requirements,
+                previousEcho: previousEchoForThisRound,
+                profile,
+                chars: countChars(currentText)
+              })
+            }
+          ];
+          const result = await client.chatJson(messages, {
+            tools: true,
+            temperature: 0,
+            sig,
+            onTool: ({ name, args }) => {
+              send('tool', {
+                round: roundValue,
+                name,
+                label: name === 'web_search' ? ('联网搜索：' + String(args.query || '').slice(0, 80))
+                  : name === 'fetch_url' ? ('读取网页：' + String(args.url || '').slice(0, 80))
+                  : '核对当前时间'
+              });
+            }
+          });
+          const normalized = normalizeDetection(result.data, { round: roundValue });
+          normalized.toolsUsed = (result.toolsUsed || []).map((t) => t.name);
+          normalized.model = result.model;
+          return normalized;
+      }, {
+        signal: sig,
+        onRetry: (err, attempt) => send('warning', { round: roundValue, message: '评估接口返回异常，正在第 ' + attempt + ' 次重试：' + err.message })
+      });
+    }
 
+    let endRecord = null;
+    function buildEndRecord(detection, roundNo, textForChars) {
+      return {
+        round: 'end',
+        label: 'end',
+        sourceRound: roundNo,
+        score: detection.score,
+        target: threshold,
+        passed: detection.score <= threshold,
+        level: detection.level,
+        confidence: detection.confidence,
+        summary: detection.summary,
+        reasons: detection.reasons || [],
+        repeated: detection.repeated || [],
+        focus: detection.focus || [],
+        chars: countChars(textForChars || currentText),
+        at: nowIso()
+      };
+    }
+
+    let cancelled = false;
+    try {
     for (let round = 1; round <= maxRounds; round += 1) {
       checkAbort(signal);
       roundsRun = round;
@@ -235,55 +344,26 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
           : '第 ' + round + ' 轮 · 带着上一张回声卡重新阅读'
       });
 
+      const textAtDetect = currentText;
+      const charsBefore = countChars(textAtDetect);
       const previousEchoForThisRound = round === 1 ? seedEcho : currentEcho;
-      const detection = await callWithRetry(async (attempt) => {
-        checkAbort(signal);
-        if (demo) {
-          await sleep(520);
-          return normalizeDetection(mockDetect({
-            text: currentText,
-            round,
-            previousEcho: previousEchoForThisRound,
-            target: threshold
-          }), { round });
-        }
-        const messages = [
-          { role: 'system', content: detectionSystem(timeText) },
-          {
-            role: 'user',
-            content: detectionUser({
-              title: doc.title,
-              text: currentText,
-              round,
-              target: threshold,
-              requirements: manifest.requirements,
-              previousEcho: previousEchoForThisRound,
-              profile,
-              chars: countChars(currentText)
-            })
-          }
-        ];
-        const result = await client.chatJson(messages, {
-          tools: true,
-          signal,
-          onTool: ({ name, args }) => {
-            send('tool', {
-              round,
-              name,
-              label: name === 'web_search' ? ('联网搜索：' + String(args.query || '').slice(0, 80))
-                : name === 'fetch_url' ? ('读取网页：' + String(args.url || '').slice(0, 80))
-                : '核对当前时间'
-            });
-          }
-        });
-        const normalized = normalizeDetection(result.data, { round });
-        normalized.toolsUsed = (result.toolsUsed || []).map((t) => t.name);
-        normalized.model = result.model;
-        return normalized;
-      }, {
-        signal,
-        onRetry: (err, attempt) => send('warning', { round, message: '评估接口返回异常，正在第 ' + attempt + ' 次重试：' + err.message })
-      });
+      const detection = await detectWith(round, textAtDetect, previousEchoForThisRound);
+      if (previousEchoForThisRound) {
+        // 检测本身是盲测，回来后再用代码和上一轮回声比对，重复项只影响改写提示
+        const prevLabels = [
+          ...(previousEchoForThisRound.points || []),
+          ...(previousEchoForThisRound.reasons || []).map((r) => (r && (r.label || r))),
+          ...(previousEchoForThisRound.repeated || []).map((r) => (r && (r.label || r.from_previous || r)))
+        ].filter(Boolean);
+        const repeat = (detection.reasons || []).filter((r) => r && r.label && prevLabels.some((l) => isRepeatedReason(r.label, l)));
+        detection.repeated = repeat.map((r) => {
+          const from = prevLabels.find((l) => isRepeatedReason(r.label, l)) || r.label;
+          return { label: r.label, from_previous: String(from), note: '与上一轮同类问题' };
+        }).slice(0, 4);
+      } else {
+        // 没有上一张回声卡时，检测结果里不允许带任何重复项（检测本身是盲测）。
+        detection.repeated = [];
+      }
 
       if (!profile && detection.profile) profile = detection.profile;
       const echo = buildEcho(detection);
@@ -299,7 +379,14 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
 
       if (manifest.initialScore === null) manifest.initialScore = detection.score;
       if (!best || detection.score < best.score) {
-        best = { score: detection.score, text: currentText, round };
+        best = { score: detection.score, text: textAtDetect, round, detection };
+        noImprove = 0;
+      } else {
+        noImprove += 1;
+        // 同分时优先采用较新的改写版本；不再用篇幅/相似度限制最终选择。
+        if (detection.score === best.score && round > best.round) {
+          best = { score: detection.score, text: textAtDetect, round, detection };
+        }
       }
 
       send('round:detected', {
@@ -315,7 +402,7 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
         focus: detection.focus,
         humanSignals: detection.humanSignals,
         toolsUsed: detection.toolsUsed || [],
-        chars: countChars(currentText)
+        chars: charsBefore
       });
 
       const roundRecord = {
@@ -331,8 +418,8 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
         focus: detection.focus,
         actions: [],
         repeatedHandled: [],
-        charsBefore: countChars(currentText),
-        charsAfter: countChars(currentText),
+        charsBefore,
+        charsAfter: charsBefore,
         similarity: 1,
         status: detection.score <= threshold ? 'passed' : 'detected',
         detectedAt: nowIso()
@@ -343,23 +430,40 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
 
       if (detection.score <= threshold) {
         passed = true;
+        endRecord = buildEndRecord(detection, round, textAtDetect);
+        manifest.end = endRecord;
         manifest.passed = true;
         roundRecord.status = 'passed';
         store.saveManifest(runId, manifest);
         break;
       }
 
-      if (round === maxRounds) {
-        finalStatus = 'max-rounds';
-        roundRecord.status = 'max-rounds';
-        store.saveManifest(runId, manifest);
+      // 连续 3 轮没有刷新最佳分，且最佳分本就很低：继续改写收益很小，保留最佳版退出。
+      if (noImprove >= 3 && best && best.score <= 30) {
+        plateau = true;
+        finalStatus = 'plateau';
+        endRecord = buildEndRecord(best.detection || detection, best.round, best.text);
+        manifest.end = endRecord;
+        send('warning', {
+          message: '连续 3 轮没有刷新最佳分，模型估算已接近这段文本的较低区间，停止继续改写；最终交付最佳版本。'
+        });
         break;
       }
 
+      // 本轮分数比已有最佳版本差：下一轮从最佳版本继续，避免越改越差。
+      if (best && detection.score > best.score + 1 && currentText !== best.text) {
+        send('warning', {
+          message: '本轮分数高于已有最佳版本，已回退到最佳版本继续改写，避免把稿子改坏。'
+        });
+        currentText = best.text;
+        if (best.detection) currentEcho = buildEcho(best.detection);
+      }
+
+      const deepRewrite = noImprove >= 2;
       send('phase', {
         round,
         phase: 'revise',
-        message: '按 ' + detection.reasons.length + ' 条线索重写，优先处理重复问题'
+        message: (deepRewrite ? '连续两轮没有进步，本轮做结构性重写：' : '按 ' + detection.reasons.length + ' 条线索重写：') + '优先处理重复问题'
       });
 
       const chunks = splitForRewrite(currentText);
@@ -404,10 +508,13 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
                 focus: detection.focus,
                 requirements: manifest.requirements,
                 profile,
-                previousEcho: currentEcho,
+                previousEcho: previousEchoForThisRound,
+                currentEcho,
+                rewritePrompt,
                 chars: countChars(chunks[c]),
                 chunk: { index: c + 1, total: chunks.length },
-                outline: headings(currentText).slice(0, 12)
+                outline: headings(currentText).slice(0, 12),
+                deep: deepRewrite
               })
             }
           ];
@@ -415,6 +522,7 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
             tools: false,
             json: false,
             signal,
+            temperature: deepRewrite ? 0.9 : 0.7,
             maxTokens: Math.min(Number(config.maxTokens || 8192), 12000)
           });
           const parsed = parseRevision(result.text);
@@ -437,52 +545,59 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
       }
 
       let revisedText = chunkResults.join('\n\n').trim();
-      const lenRatio = countChars(revisedText) / Math.max(1, countChars(currentText));
       const wholeSimilarity = similarity(currentText, revisedText);
 
-      if (chunks.length === 1 && (wholeSimilarity < 0.28 || lenRatio < 0.6 || lenRatio > 1.7)) {
-        send('warning', { round, message: '改写结果与原稿偏离较大，正在用更保守的方式重写一次' });
-        const retryRevision = await callWithRetry(async () => {
-          if (demo) {
-            await sleep(500);
-            return mockRevise({ text: currentText, round, reasons: detection.reasons, repeated: detection.repeated, requirements: manifest.requirements + '\n请更保守地保留原意与篇幅。' });
-          }
-          const messages = [
-            { role: 'system', content: revisionSystem(timeText) },
-            {
-              role: 'user',
-              content: revisionUser({
-                title: doc.title,
-                text: currentText,
-                round,
-                target: threshold,
-                score: detection.score,
-                reasons: detection.reasons,
-                repeated: detection.repeated,
-                focus: detection.focus,
-                requirements: manifest.requirements + '\n【保真优先】上一次改写偏离过大。这次请更保守，严格保留原文信息与篇幅，只做语言层面的调整。',
-                profile,
-                previousEcho: currentEcho,
-                chars: countChars(currentText),
-                chunk: { index: 1, total: 1 },
-                outline: headings(currentText).slice(0, 12)
-              })
+      if (chunks.length === 1 && wholeSimilarity > 0.965) {
+        send('warning', { round, message: '改写与原文过于接近，正在做一次结构性重写。' });
+        try {
+          const deeper = await callWithRetry(async () => {
+            if (demo) {
+              await sleep(450);
+              return mockRevise({ text: currentText, round, reasons: detection.reasons, repeated: detection.repeated, requirements: manifest.requirements + '\n请做结构性重写，不要只替换连接词。' });
             }
-          ];
-          const result = await client.chat(messages, { tools: false, json: false, signal, maxTokens: Math.min(Number(config.maxTokens || 8192), 12000) });
-          const parsed = parseRevision(result.text);
-          if (!parsed.text || countChars(parsed.text) < 30) throw new Error('AI 返回的改写正文为空');
-          return parsed;
-        }, { signal, onRetry: (err, attempt) => send('warning', { round, message: '保守重写返回异常，正在重试：' + err.message }) });
-        const retryText = retryRevision.text.trim();
-        const retrySim = similarity(currentText, retryText);
-        if (retrySim >= wholeSimilarity || countChars(retryText) > countChars(revisedText) * 0.75) {
-          revisedText = retryText;
-          if (retryRevision.meta) {
-            revisionMeta = retryRevision.meta;
-            mergedActions.push(...(retryRevision.meta.actions || []));
-            mergedRepeated.push(...(retryRevision.meta.repeated_handled || []));
+            const messages = [
+              { role: 'system', content: revisionSystem(timeText) },
+              {
+                role: 'user',
+                content: revisionUser({
+                  title: doc.title,
+                  text: currentText,
+                  round,
+                  target: threshold,
+                  score: detection.score,
+                  reasons: detection.reasons,
+                  repeated: detection.repeated,
+                  focus: detection.focus,
+                  requirements: manifest.requirements + '\n【结构性重写】上一版和原文太接近。请按用户写作要求重排标题、章节、段落和论述，可以整篇重写，不必保留原句骨架。',
+                  profile,
+                  previousEcho: previousEchoForThisRound,
+                  currentEcho,
+                  rewritePrompt,
+                  chars: countChars(currentText),
+                  chunk: { index: 1, total: 1 },
+                  outline: headings(currentText).slice(0, 12),
+                  deep: true
+                })
+              }
+            ];
+            const result = await client.chat(messages, { tools: false, json: false, signal, temperature: 0.95, maxTokens: Math.min(Number(config.maxTokens || 8192), 12000) });
+            const parsed = parseRevision(result.text);
+            if (!parsed.text || countChars(parsed.text) < 30) throw new Error('AI 返回的结构性重写正文为空');
+            return parsed;
+          }, { signal, onRetry: (err, attempt) => send('warning', { round, message: '结构性重写返回异常，正在重试：' + err.message }) });
+          const deeperText = deeper.text.trim();
+          const deeperSim = similarity(currentText, deeperText);
+          const deeperRatio = countChars(deeperText) / Math.max(1, countChars(currentText));
+          if (deeperSim < wholeSimilarity - 0.005 && deeperRatio > 0.6 && deeperRatio < 1.5) {
+            revisedText = deeperText;
+            if (deeper.meta) {
+              revisionMeta = deeper.meta;
+              mergedActions.push(...(deeper.meta.actions || []));
+              mergedRepeated.push(...(deeper.meta.repeated_handled || []));
+            }
           }
+        } catch (err) {
+          send('warning', { round, message: '结构性重写没有成功，继续使用当前版本：' + err.message });
         }
       }
 
@@ -524,19 +639,47 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
 
       currentText = revisedText;
     }
+    } catch (err) {
+      if (!(err?.code === 'ABORTED' || signal?.aborted)) throw err;
+      cancelled = true;
+      send('warning', { message: '已停止，正在对最后一版补一次检测…' });
+    }
+
+    if (!endRecord) {
+      send('phase', { round: roundsRun, phase: 'detect', message: '终检 · 把改完的全文再测一次' });
+      const endSignal = cancelled ? new AbortController().signal : undefined;
+      const endDetection = await detectWith(roundsRun + 1, currentText, currentEcho, endSignal);
+      endRecord = buildEndRecord(endDetection, roundsRun + 1);
+      passed = endDetection.score <= threshold;
+      if (passed) manifest.passed = true;
+      if (manifest.initialScore === null) manifest.initialScore = endDetection.score;
+      if (!best || endDetection.score < best.score) best = { score: endDetection.score, text: currentText, round: roundsRun + 1, detection: endDetection };
+      manifest.end = endRecord;
+      manifest.updatedAt = nowIso();
+      store.saveManifest(runId, manifest);
+      send('end:detected', endRecord);
+    }
+    if (!passed && !plateau) finalStatus = 'max-rounds';
 
     if (!best) {
-      best = { score: 100, text: currentText, round: 0 };
+      best = { score: endRecord?.score ?? 100, text: currentText, round: 0, detection: null };
     }
-    if (!passed && currentText && (!best || best.text !== currentText)) {
-      // 保留“分数最低”的版本作为交付；若最后一轮还没被重新检测，则交给下一轮判断。
+
+    // 最终交付始终取“已测得的最高分版本”，而不是最后一版；避免越改越差后交付坏稿。
+    if (best && (!endRecord || best.score <= endRecord.score)) {
+      endRecord = buildEndRecord(best.detection || {}, best.round, best.text);
     }
+    if (!endRecord) endRecord = buildEndRecord(best.detection || {}, best.round, best.text);
+    const finalText = best?.text || currentText || '';
+    const finalScore = best?.score ?? endRecord?.score ?? null;
+    passed = finalScore !== null && finalScore <= threshold;
+    manifest.passed = passed;
+    if (passed) finalStatus = 'completed';
 
     checkAbort(signal);
     send('phase', { round: roundsRun, phase: 'finalize', message: '整理最终文档与过程包' });
 
-    const finalText = passed ? currentText : (best?.text || currentText);
-    const finalScore = passed ? Math.min(best?.score ?? 0, threshold) : (best?.score ?? null);
+    // finalText/finalScore 已在上面按最佳版本确定
     const title = doc.title || '未命名文档';
     const primaryFormat = primaryFormatFor(doc.ext);
     const base = safeFilename(title, 'document') + '-aidown-' + (finalScore ?? 'draft');
@@ -567,7 +710,8 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
     };
     manifest.finalScore = finalScore;
     manifest.passed = passed;
-    manifest.status = passed ? 'completed' : (finalStatus === 'max-rounds' ? 'max-rounds' : finalStatus);
+    manifest.status = cancelled ? 'cancelled' : (passed ? 'completed' : (finalStatus === 'max-rounds' ? 'max-rounds' : finalStatus));
+    manifest.end = endRecord;
     manifest.durationMs = Date.now() - startedAt;
     manifest.updatedAt = nowIso();
     store.saveManifest(runId, manifest);
@@ -583,6 +727,8 @@ async function runPipeline({ runId, source, options = {}, config, store, emit, s
     }
 
     send('run:complete', {
+      cancelled,
+      end: endRecord,
       status: manifest.status,
       passed,
       finalScore,

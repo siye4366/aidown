@@ -54,6 +54,47 @@ function pickWithInput() {
   });
 }
 
+// 是否运行在 aidown 的桌面宿主（WebView2）里
+function hasHostBridge() {
+  return Boolean(window.chrome && window.chrome.webview && window.chrome.webview.postMessage);
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取导出内容失败'));
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      resolve(result.slice(result.indexOf(',') + 1));
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+// 让桌面进程弹保存框并自己写盘：绕过 WebView2 的下载通道，
+// 避免“此位置没有权限保存”，也不会给文件留下 Zone.Identifier 标记
+async function saveViaHost(blob, filename) {
+  const base64 = await blobToBase64(blob);
+  return new Promise((resolve, reject) => {
+    const id = 'sv-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    const timer = window.setTimeout(() => {
+      window.chrome.webview.removeEventListener('message', onMessage);
+      reject(new Error('保存超时，请重试'));
+    }, 120000);
+    function onMessage(event) {
+      const data = event.data;
+      if (!data || data.id !== id) return;
+      window.chrome.webview.removeEventListener('message', onMessage);
+      window.clearTimeout(timer);
+      if (data.ok) resolve({ canceled: false, path: data.path });
+      else if (data.canceled) resolve({ canceled: true });
+      else reject(new Error(data.error || '保存失败'));
+    }
+    window.chrome.webview.addEventListener('message', onMessage);
+    window.chrome.webview.postMessage({ cmd: 'saveFile', id, name: filename, base64 });
+  });
+}
+
 async function saveBlob(blob, filename, description, accept) {
   let handle = null;
   if (window.showSaveFilePicker) {
@@ -99,8 +140,6 @@ function installWebBridge() {
     getSettings: () => api('/api/settings'),
     saveSettings: (patch) => api('/api/settings', { method: 'POST', body: JSON.stringify(patch) }),
     testSettings: (patch) => api('/api/settings/test', { method: 'POST', body: JSON.stringify(patch) }),
-    checkUpdate: () => api('/api/update/check'),
-    installUpdate: () => api('/api/update/install', { method: 'POST', body: '{}' }),
     pickFile: () => pickWithInput(),
     pathForFile: () => '',
     inspectFile: async (filePath) => {
@@ -135,6 +174,18 @@ function installWebBridge() {
     openExternal: (url) => api('/api/open-external', { method: 'POST', body: JSON.stringify({ url }) }),
     exportAs: async (runId, format) => {
       const title = TITLE_CACHE.get(runId) || 'aidown-最终稿';
+      if (hasHostBridge()) {
+        const res = await fetch('/api/export', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ runId, format })
+        });
+        if (!res.ok) {
+          let message = '导出失败';
+          try { message = (await res.json()).error || message; } catch { /* ignore */ }
+          throw new Error(message);
+        }
+        return saveViaHost(await res.blob(), title + '-aidown.' + format);
+      }
       const acceptMap = {
         docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
         pdf: ['application/pdf'],
@@ -182,6 +233,15 @@ function installWebBridge() {
     },
     saveBundle: async (id) => {
       const title = TITLE_CACHE.get(id) || 'aidown';
+      if (hasHostBridge()) {
+        const res = await fetch('/api/bundle/' + encodeURIComponent(id));
+        if (!res.ok) {
+          let message = '读取过程包失败';
+          try { message = (await res.json()).error || message; } catch { /* ignore */ }
+          throw new Error(message);
+        }
+        return saveViaHost(await res.blob(), title + '-过程包.zip');
+      }
       let handle = null;
       if (window.showSaveFilePicker) {
         try {

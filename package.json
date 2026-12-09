@@ -1,6 +1,6 @@
 {
   "name": "aidown",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "AIdown - 轻盈的文档 AIGC 痕迹优化工作台",
   "author": "AIdown",
   "license": "MIT",
@@ -9,8 +9,10 @@
     "dev": "vite --port 5183",
     "build:renderer": "vite build",
     "serve": "node server/index.cjs",
+    "web": "node server/index.cjs --open",
     "start": "npm run build:renderer && node server/index.cjs",
-    "package:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1"
+    "package:web": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-web.ps1",
+    "package": "npm run package:web"
   },
   "dependencies": {
     "docx": "^9.5.1",

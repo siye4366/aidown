@@ -12,7 +12,6 @@ const { createClient } = require('../electron/lib/ai.cjs');
 const { mockTest } = require('../electron/lib/mock.cjs');
 const { safeId, safeFilename } = require('../electron/lib/util.cjs');
 const { currentTimeText } = require('../electron/lib/search.cjs');
-const { checkForUpdates, prepareUpdate, REPO } = require('./update.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const RENDERER = path.join(ROOT, 'dist', 'renderer');
@@ -74,28 +73,6 @@ function cleanOldUploads() {
   } catch { /* ignore */ }
 }
 cleanOldUploads();
-
-app.get('/api/update/check', async (_req, res) => {
-  try {
-    const info = await checkForUpdates(require('../package.json').version);
-    res.json({ ...info, repo: REPO });
-  } catch (err) {
-    res.status(400).json({ ok: false, available: false, error: err.message });
-  }
-});
-
-app.post('/api/update/install', async (_req, res) => {
-  try {
-    const result = await prepareUpdate({
-      dataRoot: DATA_ROOT,
-      appRoot: path.resolve(__dirname, '..'),
-      currentVersion: require('../package.json').version
-    });
-    res.json(result);
-  } catch (err) {
-    res.status(400).json({ ok: false, error: err.message });
-  }
-});
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, pid: process.pid, version: require('../package.json').version }));
 
@@ -324,6 +301,11 @@ server.listen(PORT, '127.0.0.1', () => {
   try { fs.writeFileSync(path.join(DATA_ROOT, 'server.json'), JSON.stringify({ port, pid: process.pid, at: new Date().toISOString() }, null, 2)); } catch { /* ignore */ }
   process.stdout.write('AIDOWN_PORT=' + port + '\n');
   console.log('AIdown server: http://127.0.0.1:' + port);
+  if (process.argv.includes('--open')) {
+    try {
+      spawn('cmd', ['/c', 'start', '', 'http://127.0.0.1:' + port], { detached: true, stdio: 'ignore' }).unref();
+    } catch { /* ignore */ }
+  }
 });
 
 function shutdown() {

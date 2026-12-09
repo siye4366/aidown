@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   UploadCloud, FileText, X, SlidersHorizontal, Minus, Plus, Play, Square,
   AlertTriangle, ArrowRight, ShieldCheck, WifiOff, Settings2, ChevronRight,
@@ -25,6 +25,25 @@ export default function Workbench({
   const tooLong = file && file.chars > 60000;
   const providerName = settings?.demoMode ? '离线演示' : (settings?.presets?.find((p) => p.id === settings.provider)?.name || '自定义接口');
   const headings = useMemo(() => (file?.headings || []).slice(0, 3), [file]);
+
+  // 拖到窗口任意位置都算“指定这个文件”
+  useEffect(() => {
+    let depth = 0;
+    const onDragEnter = (e) => { e.preventDefault(); depth += 1; setDragging(true); };
+    const onDragOver = (e) => { e.preventDefault(); };
+    const onDragLeave = (e) => { e.preventDefault(); depth = Math.max(0, depth - 1); if (depth === 0) setDragging(false); };
+    const onDropWindow = (e) => { e.preventDefault(); depth = 0; handleDrop(e); };
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDropWindow);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDropWindow);
+    };
+  }, [running, onPickPath, onDropFile]);
 
   const handleDrop = async (e) => {
     e.preventDefault();
@@ -78,10 +97,7 @@ export default function Workbench({
           <div
             className={'dropzone' + (dragging ? ' dragging' : '') + (file ? ' has-file' : '')}
             onClick={() => { if (!fileLoading && !running) onPick(); }}
-            onDragEnter={(e) => { e.preventDefault(); dragDepth.current += 1; setDragging(true); }}
-            onDragOver={(e) => e.preventDefault()}
-            onDragLeave={(e) => { e.preventDefault(); dragDepth.current -= 1; if (dragDepth.current <= 0) setDragging(false); }}
-            onDrop={handleDrop}
+
             role="button"
             tabIndex={0}
             onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && !running) onPick(); }}
@@ -140,17 +156,33 @@ export default function Workbench({
               className="range"
             />
             <div className="range-labels"><span>10%</span><span>90%</span></div>
+            {threshold <= 15 ? <p className="threshold-hint">10% 属于极低目标；模型估算通常会停在 20–30%，到平台期会自动交付最佳版本。</p> : null}
           </div>
 
           <div className="setting-row rounds-row">
             <div>
               <span className="tiny-label">最多循环</span>
-              <p>{rounds} 轮后停止</p>
+              <p>{rounds >= 999 ? '不限轮数 · 达标前一直改（最多 999 轮，可能消耗大量 token）' : rounds + ' 轮后停止'}</p>
             </div>
-            <div className="stepper">
-              <button onClick={() => setRounds(Math.max(1, rounds - 1))} disabled={rounds <= 1 || running} aria-label="减少轮次"><Minus size={13} /></button>
-              <strong>{rounds}</strong>
-              <button onClick={() => setRounds(Math.min(10, rounds + 1))} disabled={rounds >= 10 || running} aria-label="增加轮次"><Plus size={13} /></button>
+            <div className="rounds-slider">
+              <input
+                type="range"
+                min="1"
+                max="11"
+                step="1"
+                disabled={running}
+                value={rounds >= 999 ? 11 : rounds}
+                aria-label="最多循环轮数"
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (v >= 11) {
+                    if (window.confirm('拉到“不限轮数”会一直改写到达标为止（最多 999 轮），可能消耗大量 token。确定吗？')) setRounds(999);
+                    return;
+                  }
+                  setRounds(v);
+                }}
+              />
+              <span className="rounds-slider-value">{rounds >= 999 ? '不限轮数' : rounds + ' 轮'}</span>
             </div>
           </div>
 

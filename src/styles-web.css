@@ -16,3 +16,7 @@
 @media (max-width: 980px) {
   .webapp .content::before { left: 206px; }
 }
+
+/* 确保网页版侧边栏字形可见 */
+.webapp .sidebar-brand .logo { color: #1d5d4e !important; }
+.webapp .sidebar-brand .logo svg { display: block; }
